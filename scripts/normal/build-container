@@ -315,6 +315,371 @@ HEREDOC
 go build -o /usr/local/bin/repo-http;
 
 cat <<HEREDOC > go.mod
+module state
+
+go 1.25.0
+
+require (
+	github.com/klauspost/pgzip v1.3.0
+	vimagination.zapto.org/byteio v1.3.2
+)
+
+require github.com/klauspost/compress v1.20.3 // indirect
+HEREDOC
+
+cat <<HEREDOC > go.sum
+github.com/klauspost/compress v1.20.3 h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTfY5j4=
+github.com/klauspost/compress v1.20.3/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/pgzip v1.3.0 h1:8t+KjjzD/0n/8vNlJGGZmTeK4njuwffOQvJm8tOSc8o=
+github.com/klauspost/pgzip v1.3.0/go.mod h1:Xx7tAv5DH8ObLHUDQKXoE/nd8i/FYdNDTVMvi3SLTKI=
+vimagination.zapto.org/byteio v1.3.2 h1:nzybNVxEon1f/ycZAhghao0q5quwCCO9s190nTxUoaU=
+vimagination.zapto.org/byteio v1.3.2/go.mod h1:PvkDI/R/f6NXQWabWbOzaRxxeK7hdOTKGcgS8hBIiWw=
+HEREDOC
+
+cat <<'HEREDOC' > main.go
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/klauspost/pgzip"
+	"vimagination.zapto.org/byteio"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	if len(os.Args) != 4 {
+		return errors.New("requires three arguments")
+	}
+
+	if _, err := os.Stat(os.Args[3]); errors.Is(err, fs.ErrNotExist) {
+		return createStatePatch(os.Args[1], os.Args[2], os.Args[3])
+	} else if err != nil {
+		return err
+	}
+
+	return unpackStatePatch(os.Args[1], os.Args[2], os.Args[3])
+}
+
+const (
+	TypeBase uint8 = iota
+	TypeData
+	TypeDir
+	TypeSymlink
+	TypePipe
+)
+
+func createStatePatch(base, sandbox, output string) error {
+	f, err := os.Create(output)
+	if err != nil {
+		return err
+	}
+
+	g := pgzip.NewWriter(f)
+
+	lw := byteio.StickyLittleEndianWriter{Writer: g}
+
+	var count uint32
+
+	var p progress
+
+	go p.Print()
+	defer p.End()
+
+	if err := fs.WalkDir(os.DirFS(sandbox), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == "." {
+			return err
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		count++
+
+		lw.WriteStringX(path)
+		lw.WriteUint16(uint16(info.Mode().Perm()))
+
+		p.addFile()
+
+		switch d.Type() {
+		case fs.ModeSymlink:
+			link, err := os.Readlink(filepath.Join(sandbox, path))
+			if err != nil {
+				return err
+			}
+
+			lw.WriteUint8(TypeSymlink)
+			lw.WriteStringX(link)
+		case fs.ModeDir:
+			lw.WriteUint8(TypeDir)
+		case fs.ModeNamedPipe:
+			lw.WriteUint8(TypePipe)
+		default:
+			p.addSize(info.Size())
+
+			if st, err := os.Lstat(filepath.Join(base, path)); errors.Is(err, fs.ErrNotExist) {
+				copyData(&lw, info.Size(), filepath.Join(sandbox, path))
+			} else if err != nil {
+				return err
+			} else if size := st.Size(); st.ModTime().Equal(info.ModTime()) && size == info.Size() {
+				lw.WriteUint8(TypeBase)
+				lw.Count += size
+			} else {
+				copyData(&lw, info.Size(), filepath.Join(sandbox, path))
+			}
+		}
+
+		return lw.Err
+	}); err != nil {
+		return err
+	}
+
+	g.Close()
+
+	lw.Writer = f
+
+	lw.WriteInt64(lw.Count)
+	lw.WriteUint32(count)
+
+	return cmp.Or(lw.Err, f.Close())
+}
+
+func copyData(lw *byteio.StickyLittleEndianWriter, size int64, path string) {
+	lw.WriteUint8(TypeData)
+	lw.WriteUintX(uint64(size))
+
+	f, err := os.Open(path)
+	if err != nil {
+		lw.Err = err
+	} else if _, err = io.Copy(lw, f); err != nil {
+		lw.Err = err
+	} else {
+		f.Close()
+	}
+}
+
+func unpackStatePatch(base, output, patch string) error {
+	f, err := os.Open(patch)
+	if err != nil {
+		return err
+	}
+
+	defer f.Close()
+
+	pos, err := f.Seek(-12, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+
+	var buf [12]byte
+
+	_, err = io.ReadFull(f, buf[:])
+	if err != nil {
+		return err
+	}
+
+	_, err = f.Seek(0, io.SeekStart)
+	if err != nil {
+		return err
+	}
+
+	lr := byteio.StickyLittleEndianReader{Reader: bytes.NewReader(buf[:])}
+	p := progress{TotalSize: lr.ReadInt64(), TotalCount: lr.ReadUint32()}
+
+	go p.Print()
+	defer p.End()
+
+	if pos == 0 {
+		return p.copyBase(base, output)
+	}
+
+	g, err := pgzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+
+	return p.patchBase(base, output, &byteio.StickyLittleEndianReader{Reader: g})
+}
+
+type progress struct {
+	TotalSize  int64
+	TotalCount uint32
+	Size       int64
+	Count      uint32
+
+	mu sync.RWMutex
+}
+
+func (p *progress) Print() {
+	for {
+		p.mu.RLock()
+		p.print()
+		p.mu.RUnlock()
+
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func (p *progress) End() {
+	p.mu.Lock()
+	p.print()
+	fmt.Fprint(os.Stderr, "\r\x1b[2K")
+}
+
+func (p *progress) print() {
+	if p.TotalCount == 0 {
+		fmt.Fprintf(os.Stderr, "\rPacking => Files: %d\tBytes: %d", p.Count, p.Size)
+	} else {
+		fmt.Fprintf(os.Stderr, "\rUnpacking => Files: %d/%d\tBytes: %d/%d", p.Count, p.TotalCount, p.Size, p.TotalSize)
+	}
+}
+
+func (p *progress) copyBase(base, output string) error {
+	return fs.WalkDir(os.DirFS(base), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == "." {
+			return err
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		p.addFile()
+
+		switch d.Type() {
+		case fs.ModeSymlink:
+			link, err := os.Readlink(filepath.Join(base, path))
+			if err != nil {
+				return err
+			}
+
+			return os.Symlink(link, filepath.Join(output, path))
+		case fs.ModeDir:
+			return os.Mkdir(filepath.Join(output, path), info.Mode().Perm())
+		case fs.ModeNamedPipe:
+			return syscall.Mkfifo(filepath.Join(output, path), uint32(info.Mode().Perm()))
+		default:
+			in, err := os.Open(filepath.Join(base, path))
+			if err != nil {
+				return err
+			}
+			defer in.Close()
+
+			fp := filepath.Join(output, path)
+
+			out, err := os.Create(fp)
+			if err != nil {
+				return err
+			}
+
+			n, err := io.Copy(out, in)
+			if err != nil {
+				return err
+			}
+
+			p.addSize(n)
+
+			return cmp.Or(out.Close(), os.Chmod(fp, info.Mode().Perm()))
+		}
+	})
+}
+
+func (p *progress) addFile() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.Count++
+}
+
+func (p *progress) addSize(size int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.Size += size
+}
+
+func (p *progress) patchBase(base, output string, patch *byteio.StickyLittleEndianReader) error {
+	for range p.TotalCount {
+		p.addFile()
+
+		path := patch.ReadStringX()
+		perms := fs.FileMode(patch.ReadUint16())
+		fp := filepath.Join(output, path)
+
+		switch patch.ReadUint8() {
+		case TypeBase:
+			in, err := os.Open(filepath.Join(base, path))
+			if err != nil {
+				return err
+			}
+
+			out, err := os.Create(fp)
+			if err != nil {
+				return err
+			}
+
+			n, err := io.Copy(out, in)
+			if err != nil {
+				return err
+			}
+
+			p.addSize(n)
+			in.Close()
+
+			patch.Err = cmp.Or(patch.Err, err, out.Close(), os.Chmod(fp, perms))
+		case TypeData:
+			l := patch.ReadUintX()
+
+			f, err := os.Create(fp)
+			if err != nil {
+				return cmp.Or(patch.Err, err)
+			}
+
+			_, err = io.Copy(f, io.LimitReader(patch.Reader, int64(l)))
+
+			p.addSize(int64(l))
+
+			patch.Err = cmp.Or(patch.Err, err, f.Close(), os.Chmod(fp, perms))
+		case TypeDir:
+			patch.Err = cmp.Or(patch.Err, os.Mkdir(filepath.Join(output, path), perms))
+		case TypeSymlink:
+			patch.Err = cmp.Or(patch.Err, os.Symlink(patch.ReadStringX(), filepath.Join(output, path)))
+		case TypePipe:
+			patch.Err = cmp.Or(patch.Err, syscall.Mkfifo(filepath.Join(output, path), uint32(perms)))
+		}
+
+		if patch.Err != nil {
+			break
+		}
+	}
+
+	return patch.Err
+}
+HEREDOC
+
+go build -o /usr/local/bin/state-patch;
+
+cat <<HEREDOC > go.mod
 module controller
 
 go 1.26.0
@@ -423,7 +788,23 @@ for root in "${ROOTS[@]}"; do
 done;
 
 for i in /containers/*; do
-	tar -cf - -C "/containers/${i:12}" . | wc -c > "$i.size";
+	declare size=0;
+	declare count=0;
+
+	echo "rm -f /.singularity.d/env/99-etc.sh" >> "$i/.singularity.d/env/99-etc.sh";
+
+	while read t s; do
+		((++count));
+
+		case "$t" in
+		'f') ((size+=$s));;
+		esac;
+	done < <(find "$i" -mindepth 1 -printf '%y %s\n');
+
+	(
+		printf '%b' "$(printf '\\%03o' $((size & 0xff)) $(((size >> 8) & 0xff)) $(((size >> 16) & 0xff)) $(((size >> 24) & 0xff)) $(((size >> 32) & 0xff)) $(((size >> 40) & 0xff)) $(((size >> 48) & 0xff)) $(((size >> 56) & 0xff)))"
+                printf '%b' "$(printf '\\%03o' $((count & 0xff)) $(((count >> 8) & 0xff)) $(((count >> 16) & 0xff)) $(((count >> 24) & 0xff)))"
+	) > "$i.patch";
 done;
 
 cd - &> /dev/null;
@@ -432,6 +813,5 @@ chmod -R a+rX /containers/*/var/cache /containers/*/var/lib/apt /containers/*/va
 chmod a+rX /containers/*/root /containers/*/home/* /containers/*/etc/ssl/private 2>/dev/null || true;
 chmod a+r /containers/*/etc/shadow* /containers/*/etc/gshadow* /containers/*/etc/.pwd.lock /containers/*/etc/security/opasswd 2>/dev/null || true;
 rm -rf /containers/*/var/cache/apt/archives/*;
-
 
 # vim: set filetype=bash :

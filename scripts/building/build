@@ -37,73 +37,80 @@ if [ "${#patch[@]}" -gt 0 ]; then
 	mapfile -d '' patchPaths < <(printf '%s\0' "${patch[@]}" | xargs -0 realpath -z);
 fi;
 
-aptSources > /etc/apt/sources.list.d/apt.list;
-aptPins > /etc/apt/preferences.d/99-local-priority;
-
-declare -A envs=();
-
-while read env; do
-	envs+=( ["$env"]=1 );
-done < <(ls /.singularity.d/env);
-
-export DEBIAN_FRONTEND=noninteractive;
-
-apt update;
-apt -y -o DPkg::Options::=--force-not-root -o Dpkg::Options::="--force-overwrite" upgrade;
-
-if [ "${#builddep[@]}" -gt 0 -o "${#rundep[@]}" -gt 0 ]; then
-	apt -y -o DPkg::Options::=--force-not-root -o DPkg::Options::=--force-overwrite install --solver 3.0 --allow-downgrades --allow-change-held-packages --no-strict-pinning "${builddep[@]}" "${rundep[@]}";
-fi;
-
-while read env; do
-	if [ ! -v envs["$env"] ]; then
-		source /.singularity.d/env/"$env";
-	fi;
-done < <(ls /.singularity.d/env);
-
-cd /build;
-
-mkdir "$name-$version";
-
-cd "$name-$version";
-
-if [ -v git ]; then
-	git clone "$git" .;
-
-	if [ -v tag ]; then
-		git checkout "$tag";
-	fi;
-
-	git submodule update --init --recursive;
-elif [ -v fossil ]; then
-	fossil clone "$fossil" .fossil;
-	fossil open .fossil "${tag:-master}";
-else
-	if [ "${download:0:6}" = "ftp://" ]; then
-		wget "$download" --no-passive-ftp -O "/build/source";
-	else
-		wget "$download" --no-check-certificate -O "/build/source";
-	fi;
-
-	case "$download" in
-	*".zip")
-		unzip -q "/build/source" -d .;;
-	*)
-		tar -xvf "/build/source" -C . --strip-components=1;;
-	esac;
-fi;
-
 declare isRust=false;
 
-if [ -f "./${subdir:-}/Cargo.toml" ]; then
+if [ -e /patch ]; then
+	aptSources > /etc/apt/sources.list.d/apt.list;
+	aptPins > /etc/apt/preferences.d/99-local-priority;
+
+	export DEBIAN_FRONTEND=noninteractive;
+
+	declare -A envs=();
+
+	while read env; do
+		envs+=( ["$env"]=1 );
+	done < <(ls /.singularity.d/env);
+
+	apt update;
+	apt -y -o DPkg::Options::=--force-not-root -o Dpkg::Options::="--force-overwrite" upgrade;
+
+	if [ "${#builddep[@]}" -gt 0 -o "${#rundep[@]}" -gt 0 ]; then
+		apt -y -o DPkg::Options::=--force-not-root -o DPkg::Options::=--force-overwrite install --solver 3.0 --allow-downgrades --allow-change-held-packages --no-strict-pinning "${builddep[@]}" "${rundep[@]}";
+	fi;
+
+	while read env; do
+		if [ ! -v envs["$env"] ]; then
+			source /.singularity.d/env/"$env";
+		fi;
+	done < <(ls /.singularity.d/env);
+
+	mkdir /build/src;
+	cd /build/src;
+
+	if [ -v git ]; then
+		git clone "$git" .;
+
+		if [ -v tag ]; then
+			git checkout "$tag";
+		fi;
+
+		git submodule update --init --recursive;
+	elif [ -v fossil ]; then
+		fossil clone "$fossil" .fossil;
+		fossil open .fossil "${tag:-master}";
+	else
+		if [ "${download:0:6}" = "ftp://" ]; then
+			wget "$download" --no-passive-ftp -O "/build/source";
+		else
+			wget "$download" --no-check-certificate -O "/build/source";
+		fi;
+
+		case "$download" in
+		*".zip")
+			unzip -q "/build/source" -d .;;
+		*)
+			tar -xvf "/build/source" -C . --strip-components=1;;
+		esac;
+	fi;
+
+	if [ -f "./${subdir:-}/Cargo.toml" ]; then
+		isRust=true;
+
+		(
+			cd "${subdir:-.}";
+
+			cargo vendor;
+		);
+	fi;
+
+	echo . > /patch;
+	head -n1 /patch;
+elif [ -f "/build/src/${subdir:-}/Cargo.toml" ]; then
 	isRust=true;
-
-	(
-		cd "${subdir:-.}";
-
-		cargo vendor;
-	);
 fi;
+
+mv /build/src "/build/$name-$version/";
+cd "/build/$name-$version/";
 
 mkdir -p debian;
 

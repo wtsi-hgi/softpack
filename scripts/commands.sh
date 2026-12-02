@@ -404,6 +404,8 @@ __bind_flags() {
 	for flag in "${!arrays[@]}"; do
 		echo "declare -g -a $(tr -d '-' <<< "$flag")=${arrays["$flag"]} );";
 	done;
+
+	echo;
 }
 
 __handle_parts() {

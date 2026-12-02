@@ -112,7 +112,24 @@ buildContainer() {
 
 	declare root="$(TMPDIR="$TMP" mktemp -d)";
 
-	singularity -s exec --pid --bind "$root/:/export" "$base/softpack.sif" bash -c "tar -cf - -C /containers/${container@Q} . | pv -s \$(cat /containers/$container.size) | tar -xf - -C  /export/";
+	declare stateHash="$(
+		{
+			sed '/^unset/d; /^declare /!q' < "$script" | grep "^declare -g \(-a \)\?\(download\|git\|fossil\|tag\|rundep\|builddep\)=";
+			startContainer exec "$base/softpack.sif" stat -c %Y "/repo/dists/resolute/main/binary-amd64/Packages";
+			if [ -v SOFTPACK_LOCAL_REPO ]; then
+				stat -c %Y "$SOFTPACK_LOCAL_REPO/dists/resolute/main/binary-amd64/Packages";
+			fi;
+		} | md5sum | cut -d' ' -f1;
+	)";
+	declare patch="$stateHash.patch"
+	declare patchFile="/tmp/$patch";
+
+	if [ ! -f "$TEMPDIR/$patch" ]; then
+		patchFile="/containers/$container.patch";
+	fi;
+
+	singularity -s exec --bind "$root/:/export,$TEMPDIR:/tmp" "$base/softpack.sif" state-patch "/containers/$container" /export/ "$patchFile";
+
 	mkdir -p "$root/$PWD" &> /dev/null;
 
 	coproc SERVER {
@@ -120,6 +137,7 @@ buildContainer() {
 
 		startContainer exec "$base/softpack.sif" repo-http;
 	};
+
 	. <(head -n 1 <&"${SERVER[0]}");
 
 	if [ ! -v HR_PORT ]; then
@@ -127,7 +145,6 @@ buildContainer() {
 
 		exit 1;
 	fi;
-
 	echo "http://127.0.0.1:$HR_PORT" > $root/repo;
 
 	declare bind="";
@@ -136,7 +153,29 @@ buildContainer() {
 
 	unset SINGULARITY_BIND;
 
-	singularity -s exec --bind "$bind" --bind "$(TMPDIR="$TMP" mktemp -d):/tmp" --no-home --bind "$PWD" --writable "$root" bash "$script";
+	(
+		if [ ! -f "$TEMPDIR/$patch" ]; then
+			mkfifo "$root/patch";
+
+			coproc PATCH {
+				head -n1 "$root/patch" | grep -q .;
+				rm -f "/tmp/$patch.tmp";
+				singularity -s exec --bind "$root/:/export,$TEMPDIR:/tmp" "$base/softpack.sif" state-patch /containers/${container@Q} /export/ "/tmp/$patch.tmp" || {
+					declare code=$?;
+					echo > "$root/patch";
+					exit $code;
+				};
+				mv "/tmp/$patch.tmp" "/tmp/$patch";
+				echo > "$root/patch";
+			};
+
+			trap "trap '' INT;kill $PATCH_PID 2> /dev/null" EXIT;
+		else
+			rm -f "$root/patch";
+		fi;
+
+		singularity -s exec --bind "$bind" --bind "$(TMPDIR="$TMP" mktemp -d):/tmp" --no-home --bind "$PWD" --writable "$root" bash "$script";
+	)
 }
 
 . "$base/commands.sh";
