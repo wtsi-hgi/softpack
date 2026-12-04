@@ -97,7 +97,7 @@ override_dh_installchangelogs:
 EOF
 
 if $skipstrip; then
-	echo -e "override_dh_dwz:\noverride_dh_strip:" >> "debian/rules";
+	echo -e "override_dh_dwz:\noverride_dh_strip:\noverride_dh_strip_nondeterminism:" >> "debian/rules";
 fi;
 
 (
