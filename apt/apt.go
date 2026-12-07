@@ -87,6 +87,7 @@ func parseIndex(r io.ReadCloser, compressed bool) ([]Package, map[string]string,
 		}
 
 		entry.Version.Version, _, _ = strings.Cut(entry.Version.Version, "~")
+		entry.Version.Version, _, _ = strings.Cut(entry.Version.Version, "+")
 		entry.Version.Version, _, _ = strings.Cut(entry.Version.Version, "-")
 
 		handleAliases(&entry, aliases)
