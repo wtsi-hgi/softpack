@@ -1,8 +1,10 @@
 # Download an R package from a git repo or a tarball.
-: --name string    # Package Name
-: --version string # Package Version
-: --R string       # R Version
-: --debug          # Enable simple debugging
+: --name string           # Package Name
+: --version string        # Package Version
+: --R string              # R Version
+: --alias [string]        # Alias to show to SoftPack
+: --aliasversion [string] # Version Alias to show to SoftPack
+: --debug                 # Enable simple debugging
 
 declare -A RVersions=();
 
@@ -44,7 +46,7 @@ touch "$tempDir/DEBIAN/control";
 chmod 755 "$tempDir/DEBIAN";
 chmod 644 "$tempDir/DEBIAN/control";
 
-while read -r -d '' package && read -r -d '' version && read -r -d '' depends && read -r -d '' description && read -r -d '' rrepo && read -r -d '' remote; do
+while read -r -d '' package && read -r -d '' version && read -r -d '' depends && read -r -d '' description && read -r -d '' rrepo && read -r -d '' remote && read -r -d '' is_req; do
 	declare type="misc";
 
 	case "${rrepo,,}" in
@@ -60,7 +62,7 @@ while read -r -d '' package && read -r -d '' version && read -r -d '' depends &&
 		fi;;
 	esac;
 
-	declare filename="r-$type-${package,,}_$version~r$R.deb";
+	declare filename="r-$type-${package,,}_$version+r$R.deb";
 
 	if grep-dctrl -q -X -F Filename "pool/main/binary-amd64/r/$filename" "/repo/dists/resolute/main/binary-amd64/Packages"; then
 		continue;
@@ -78,14 +80,26 @@ while read -r -d '' package && read -r -d '' version && read -r -d '' depends &&
 
 	mv "/usr/lib/R/site-library/$package" "$tempDir/usr/lib/R/site-library";
 
-	cat <<-HEREDOC > "$tempDir/DEBIAN/control"
-	Package: r-$type-${package,,}
-	Version: $version~r$R
-	Architecture: amd64
-	Maintainer: $maintainer
-	Depends: $depends
-	Description: $description
-	HEREDOC
+	(
+		cat <<-HEREDOC
+		Package: r-$type-${package,,}
+		Version: $version+r$R
+		Architecture: amd64
+		Maintainer: $maintainer
+		Depends: $depends
+		Description: $description
+		HEREDOC
+
+		if [ "$is_req" = "true" ]; then
+			if [ -v alias ]; then
+				echo "XB-Alias: $alias";
+			fi;
+
+			if [ -v aliasversion ]; then
+				echo "XB-Version-Alias: $aliasversion";
+			fi;
+		fi;
+	) > "$tempDir/DEBIAN/control";
 
 	dpkg-deb --root-owner-group --build "$tempDir" "$debs/$filename";
 
@@ -94,7 +108,7 @@ while read -r -d '' package && read -r -d '' version && read -r -d '' depends &&
 	fi;
 
 	rm -rf "$tempDir/usr/lib/R/site-library";
-done < <(jq -j 'to_entries[] | (.key, .value.version, .value.depends, .value.description, .value.repository, .value.remoterepos) | "\(.)\u0000"' <<< "$json");
+done < <(jq -j 'to_entries[] | (.key, .value.version, .value.depends, .value.description, .value.repository, .value.remoterepos, .value.is_req) | "\(.)\u0000"' <<< "$json");
 
 downloadDeps "$debs";
 installDebs "$debs";
@@ -107,6 +121,10 @@ repos["CRAN"] = sprintf("https://packagemanager.posit.co/cran/latest/bin/linux/r
 options(repos = repos);
 pak::pkg_install(pkg_req, lib = "/usr/lib/R/site-library", dependencies = NA, upgrade = TRUE);
 installed_pkgs <- pak::pkg_list(lib = "/usr/lib/R/site-library");
+req_pkg <- pak::pkg_deps(pkg_req)
+top_row <- req_pkg[req_pkg$direct == TRUE, ][1, ]
+target_name <- top_row$package
+target_ver <- top_row$version
 
 packages <- list();
 
@@ -160,7 +178,7 @@ for (inst in 1:nrow(installed_pkgs)) {
 		}
 	}
 
-	packages[[name]] = list("version" = ver, "depends" = paste(reqs, collapse = ', '), "description" = installed_pkgs[inst, "title"], "repository" = installed_pkgs[inst, "repository"], "remoterepos" = installed_pkgs[inst, "remoterepos"]);
+	packages[[name]] = list("version" = ver, "depends" = paste(reqs, collapse = ', '), "description" = installed_pkgs[inst, "title"], "repository" = installed_pkgs[inst, "repository"], "remoterepos" = installed_pkgs[inst, "remoterepos"], "is_req" = identical(name, target_name) && identical(ver, target_ver));
 }
 
 cat(paste0("----------\n", jsonlite::toJSON(packages, auto_unbox = TRUE), "\n"))
