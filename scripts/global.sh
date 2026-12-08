@@ -212,7 +212,7 @@ HEREDOC
 	aptOpts "$tmpDir" "$downloadDir";
 
 	apt "${OPTS[@]}" update;
-	apt "${OPTS[@]}" install --download-only -y --allow-downgrades --allow-change-held-packages --allow-remove-essential --no-strict-pinning --reinstall "${packages[@]}";
+	apt "${OPTS[@]}" install --download-only -y --allow-downgrades --allow-change-held-packages --solver 3.0 --allow-remove-essential --no-strict-pinning --reinstall "${packages[@]}";
 }
 
 patchUCF() {
