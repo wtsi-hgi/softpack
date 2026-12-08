@@ -88,7 +88,7 @@ for pkgName in "${!collections[@]}"; do
 		done < <(UV_PYTHON="/usr/bin/python3.11" UV_BREAK_SYSTEM_PACKAGES=1 uv pip show --target /usr/lib/python3/dist-packages "$part" 2> /dev/null | grep "^Required-by: " | cut -d' ' -f2- | sed -e 's/, */'"\n"'/g');
 
 		primary="$part";
-		version="${part/*==/}~py$python";
+		version="${part/*==/}+py$python";
 
 		break;
 	done;
