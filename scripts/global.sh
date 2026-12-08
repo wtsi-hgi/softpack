@@ -257,10 +257,13 @@ addRSymlinkIfOpt() {
 fixR() {
 	declare file="$1";
 	declare alias="$2";
+	declare -a metadata=( "XB-Softpack" "true" );
 
-	setMetadata "$file" \
-		"XB-Alias" "$alias" \
-		"XB-Softpack" "true";
+	if [ -z "$(dpkg-deb -f "$file" "XB-Alias")" ]; then
+		metadata+=( "XB-Alias" "$alias" );
+	fi;
+
+	setMetadata "$file" "${metadata[@]}";
 }
 
 addPythonSymlinkIfMissing() {
