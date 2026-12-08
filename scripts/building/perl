@@ -27,22 +27,27 @@ if [ "${#patch[@]}" -gt 0 ]; then
 fi;
 
 if [ -e /patch ]; then
-	export DEBIAN_FRONTEND=noninteractive;
-
-	aptSources > /etc/apt/sources.list.d/apt.list;
-	aptPins > /etc/apt/preferences.d/99-local-priority;
-
-	declare -A envs=();
-
-	while read env; do
-		envs+=( ["$env"]=1 );
-	done < <(ls /.singularity.d/env);
-
-	apt update;
-	#apt -y -o DPkg::Options::=--force-not-root -o Dpkg::Options::="--force-overwrite" upgrade;
-
 	if [ "${#builddep[@]}" -gt 0 -o "${#rundep[@]}" -gt 0 ]; then
-		apt -y -o DPkg::Options::=--force-not-root -o DPkg::Options::=--force-overwrite install -o APT::Solver="aspcud" --allow-downgrades --allow-change-held-packages --no-strict-pinning "${builddep[@]}" "${rundep[@]}";
+		export DEBIAN_FRONTEND=noninteractive;
+
+		aptSources > /etc/apt/sources.list.d/apt.list;
+		aptPins > /etc/apt/preferences.d/99-local-priority;
+
+		declare -A envs=();
+
+		while read env; do
+			envs+=( ["$env"]=1 );
+		done < <(ls /.singularity.d/env);
+
+		apt update;
+
+		apt -y -o DPkg::Options::=--force-not-root -o DPkg::Options::=--force-overwrite install --solver 3.0 --allow-downgrades --allow-change-held-packages --no-strict-pinning "${builddep[@]}" "${rundep[@]}";
+
+		while read env; do
+			if [ ! -v envs["$env"] ]; then
+				source /.singularity.d/env/"$env";
+			fi;
+		done < <(ls /.singularity.d/env);
 	fi;
 
 	mkdir -p /usr/local/lib/site_perl/;
@@ -81,19 +86,9 @@ no warnings 'redefine';
 1;
 HEREDOC
 
-	while read env; do
-		if [ ! -v envs["$env"] ]; then
-			source /.singularity.d/env/"$env";
-		fi;
-	done < <(ls /.singularity.d/env);
-
 	cd "/build";
 
 	declare -a args=( "--arch" "all" );
-
-	if [ -v description ]; then
-		args+=( "--desc" "$description" );
-	fi;
 
 	if [ "${#rundep[@]}" -gt 0 ]; then
 		args+=( "--depends" "$(tr ' ' ',' <<<"${rundep[*]}")" );
@@ -113,8 +108,13 @@ HEREDOC
 			git checkout "$tag";
 		fi;
 
+		if [ -f Build.PL -a ! -f META.json ]; then
+		    perl Build.PL;
+		    ./Build distmeta;
+		fi;
+
 		git submodule update --init --recursive;
-		dh-make-perl "${args[@]}" < /dev/null;
+		dh-make-perl --vcs none "${args[@]}" < /dev/null;
 	elif [ -v download ]; then
 		mkdir src;
 		cd src;
@@ -150,6 +150,18 @@ HEREDOC
 fi;
 
 cd /build/*/;
+
+if [ -v description ]; then
+	sed '1,/^$/d' debian/control > tmp
+	controller tmp "Description" "$description";
+	mv debian/control{,.old}
+	{
+		sed '/^$/q' debian/control.old
+		cat tmp;
+	} > debian/control;
+
+	rm -f tmp debian/control.old;
+fi;
 
 cat <<HEREDOC > "debian/rules";
 #!/usr/bin/make -f
