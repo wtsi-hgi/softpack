@@ -114,7 +114,7 @@ buildContainer() {
 
 	declare stateHash="$(
 		{
-			sed '/^unset/d; /^declare /!q' < "$script" | grep "^declare -g \(-a \)\?\(download\|git\|fossil\|tag\|rundep\|builddep\)=";
+			sed '/^unset/d; /^declare /!q' < "$script" | grep "^declare -g \(-a \)\?\($(if [ "$container" = "perl" ]; then echo -n "name\|version\|"; fi)download\|git\|fossil\|tag\|rundep\|builddep\)=";
 			startContainer exec "$base/softpack.sif" stat -c %Y "/repo/dists/resolute/main/binary-amd64/Packages";
 			if [ -v SOFTPACK_LOCAL_REPO ]; then
 				stat -c %Y "$SOFTPACK_LOCAL_REPO/dists/resolute/main/binary-amd64/Packages";
