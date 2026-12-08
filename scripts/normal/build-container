@@ -812,6 +812,7 @@ rm -rf /t;
 chmod -R a+rX /containers/*/var/cache /containers/*/var/lib/apt /containers/*/var/lib/dpkg /containers/*/var/log;
 chmod a+rX /containers/*/root /containers/*/home/* /containers/*/etc/ssl/private 2>/dev/null || true;
 chmod a+r /containers/*/etc/shadow* /containers/*/etc/gshadow* /containers/*/etc/.pwd.lock /containers/*/etc/security/opasswd 2>/dev/null || true;
-rm -rf /containers/*/var/cache/apt/archives/*;
+rm -rf /var/lib/apt/lists/* /containers/*/var/lib/apt/lists/* /containers/*/var/cache/apt/archives/*;
+rm -rf /var/lib/apt/lists/* /containers/*/var/lib/apt/lists/* /containers/*/var/cache/apt/archives/* /containers/*/var/cache/apt/*.bin;
 
 # vim: set filetype=bash :
