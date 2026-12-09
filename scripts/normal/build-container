@@ -709,13 +709,14 @@ pault.ag/go/topsort v0.1.1 h1:L0QnhUly6LmTv0e3DEzbN2q6/FGgAcQvaEw65S53Bg4=
 pault.ag/go/topsort v0.1.1/go.mod h1:r1kc/L0/FZ3HhjezBIPaNVhkqv8L0UJ9bxRuHRVZ0q4=
 HEREDOC
 
-cat <<HEREDOC > main.go
+cat <<'HEREDOC' > main.go
 package main
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -730,6 +731,8 @@ func main() {
 	}
 }
 
+var re = regexp.MustCompile(`(?m)^[ \t]+$`)
+
 func run() error {
 	if len(os.Args)%2 != 0 {
 		return errors.New("Usage: controller /path/to/control/file [Field Value]...")
@@ -741,7 +744,7 @@ func run() error {
 	}
 
 	for k, v := range c.Source.Paragraph.Values {
-		c.Source.Paragraph.Values[k] = strings.TrimSpace(v)
+		c.Source.Paragraph.Values[k] = re.ReplaceAllString(strings.TrimSpace(v), "")
 	}
 
 	for i := 2; i < len(os.Args); i += 2 {
