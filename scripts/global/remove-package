@@ -24,16 +24,16 @@ case "${#filename[@]}" in
 	fi;
 esac;
 
-if [ "${filename:0:2}" != "./" ]; then
-	filename="./$filename";
-fi;
-
 echo "Removing ${filename[@]/*\/}";
 
 if [ -f apt.cache ]; then
 	declare expr="";
 
 	for file in "${filename[@]}"; do
+		if [ "${file:0:2}" != "./" ]; then
+			file="./$file";
+		fi;
+
 		expr+="/^ $(echo -n "$file" | xxd -p -c0)/,+1d; ";
 	done;
 
@@ -56,8 +56,8 @@ if ${remove:-false}; then
 
 	gzip -k9 "dists/resolute/main/binary-amd64/Packages.new";
 	bzip2 -k9 "dists/resolute/main/binary-amd64/Packages.new"
-	xz -k9 --extreme "dists/resolute/main/binary-amd64/Packages.new";
-	xz -k9 --extreme -F lzma "dists/resolute/main/binary-amd64/Packages.new";
+	xz -k9 "dists/resolute/main/binary-amd64/Packages.new";
+	xz -k9 -F lzma "dists/resolute/main/binary-amd64/Packages.new";
 
 	for i in "dists/resolute/main/binary-amd64/Packages.new"*; do
 		mv -f "$i" "${i/.new/}";
