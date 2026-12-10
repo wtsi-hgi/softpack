@@ -169,7 +169,7 @@ buildContainer() {
 				echo > "$root/patch";
 			};
 
-			trap "trap '' INT;kill $PATCH_PID 2> /dev/null" EXIT;
+			trap "trap '' INT;kill -9 $PATCH_PID 2> /dev/null" EXIT;
 		else
 			rm -f "$root/patch";
 		fi;
