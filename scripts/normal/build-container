@@ -65,8 +65,14 @@ HEREDOC
 	mv /etc/group{.orig,}
 HEREDOC
 
-	singularity shell --writable --no-home --bind "$(TMPDIR="$TMP" mktemp -d):/tmp" "$ROOT" < <(sed -n -e '/^###global$/,/^###/{//!p}' -e "/^###${stage/\//\\\/}$/,/^###/{//!p}" < "$0");
+	(
+		section global;
+		section "${stage/\//-}";
+	) > "$ROOT/script";
+	chmod +x "$ROOT/script";
+	singularity exec --writable --no-home --bind "$(TMPDIR="$TMP" mktemp -d):/tmp" "$ROOT" /script;
 
+	rm "$ROOT/script";
 	mv "$ROOT"/.singularity.d/env/9{1,0}-environment.sh;
 done;
 
@@ -80,6 +86,7 @@ mv -f "$SIF" "$output";
 exit 0;
 
 ###global
+#!/bin/bash
 
 set -euo pipefail;
 
@@ -118,11 +125,11 @@ cleanup() {
 
 trap cleanup EXIT;
 
-###containers/build
+###containers-build
 
 apt install -y wget git fossil unzip build-essential debhelper devscripts dh-exec dh-cargo dpkg-dev apt-utils zstd cmake dctrl-tools;
 
-###containers/perl
+###containers-perl
 
 apt install -y wget git fossil unzip build-essential debhelper dh-make-perl devscripts dh-exec dpkg-dev apt-utils zstd cmake dctrl-tools apt-file libconfig-model-dpkg-perl pristine-tar cpanminus liblwp-protocol-https-perl libconfig-model-dpkg-perl
 
@@ -168,7 +175,84 @@ sed -i 's/exe = /exe = os.environ.get("UV_PYTHON") or /' /usr/share/dh-python/dh
 git clone https://github.com/s3fs-fuse/s3fs-fuse;
 cd s3fs-fuse;
 git checkout v1.97;
-cat > p <<'HEREDOC'
+
+git apply < <(section s3fspatch "@@@");
+./autogen.sh;
+./configure;
+make;
+make install;
+cd ..;
+rm -rf s3fs-fuse;
+
+for ver in 4.6.1 4.5.3 4.4.3 4.3.3 4.2.3 4.1.3; do
+	wget "https://cdn.posit.co/r/ubuntu-2604/pkgs/r-${ver}_1_amd64.deb"
+	chmod 644 ./r-${ver}_1_amd64.deb;
+	apt install -y ./r-${ver}_1_amd64.deb;
+	rm -f ./r-${ver}_1_amd64.deb;
+	/opt/R/$ver/bin/Rscript -e 'Sys.setenv(MAKEFLAGS = sprintf("-j%d", parallel::detectCores() - 1L)); options(repos = c(CRAN = "https://packagemanager.posit.co/cran/__linux__/resolute/latest")); install.packages("pak"); cmds <- pak::pkg_sysreqs("devtools")$install_scripts; ccmds <- gsub("r-(cran|bioc)-.*", "", cmds); system(ccmds); pak::pkg_install(c("devtools", "remotes", "jsonlite", "BiocManager"))';
+done;
+
+mkdir /t;
+cd /t;
+
+go mod init repo-http;
+section repohttp "@@@" > main.go;
+go build -o /usr/local/bin/repo-http;
+
+section stategomod "@@@" > go.mod;
+section stategosum "@@@" > go.sum;
+section state "@@@" > main.go;
+go build -o /usr/local/bin/state-patch;
+
+section controllergomod "@@@" > go.mod;
+section controllergosum "@@@" > go.sum;
+section controller "@@@" > main.go;
+go build -o /tmp/controller;
+
+go clean -cache -modcache;
+
+for root in "${ROOTS[@]}"; do
+	cp "/tmp/controller" "$root/usr/local/bin/controller";
+	mv "$root/etc/"passwd{,.orig};
+	mv "$root/etc/"group{,.orig};
+	ln -s "/etc/passwd.orig" "$root/etc/passwd";
+	ln -s "/etc/group.orig" "$root/etc/group";
+	mkdir -p "$root/"{build,test-repo};
+	echo -e "APT::Solver \"3.0\";\nAPT::Solver::Strict-Pinning \"false\";" > "$root/etc/apt/apt.conf.d/50config";
+	chmod 755 "$root/etc/apt/apt.conf.d/50config";
+done;
+
+for i in /containers/*; do
+	declare size=0;
+	declare count=0;
+
+	echo "rm -f /.singularity.d/env/99-etc.sh" >> "$i/.singularity.d/env/99-etc.sh";
+
+	while read t s; do
+		((++count));
+
+		case "$t" in
+		'f') ((size+=$s));;
+		esac;
+	done < <(find "$i" -mindepth 1 -printf '%y %s\n');
+
+	(
+		printf '%b' "$(printf '\\%03o' $((size & 0xff)) $(((size >> 8) & 0xff)) $(((size >> 16) & 0xff)) $(((size >> 24) & 0xff)) $(((size >> 32) & 0xff)) $(((size >> 40) & 0xff)) $(((size >> 48) & 0xff)) $(((size >> 56) & 0xff)))"
+                printf '%b' "$(printf '\\%03o' $((count & 0xff)) $(((count >> 8) & 0xff)) $(((count >> 16) & 0xff)) $(((count >> 24) & 0xff)))"
+	) > "$i.patch";
+done;
+
+cd - &> /dev/null;
+rm -rf /t;
+chmod -R a+rX /containers/*/var/cache /containers/*/var/lib/apt /containers/*/var/lib/dpkg /containers/*/var/log;
+chmod a+rX /containers/*/root /containers/*/home/* /containers/*/etc/ssl/private 2>/dev/null || true;
+chmod a+r /containers/*/etc/shadow* /containers/*/etc/gshadow* /containers/*/etc/.pwd.lock /containers/*/etc/security/opasswd 2>/dev/null || true;
+rm -rf /var/lib/apt/lists/* /containers/*/var/lib/apt/lists/* /containers/*/var/cache/apt/archives/*;
+rm -rf /var/lib/apt/lists/* /containers/*/var/lib/apt/lists/* /containers/*/var/cache/apt/archives/* /containers/*/var/cache/apt/*.bin;
+
+exit 0;
+
+@@@s3fspatch
 diff --git a/src/s3fs.cpp b/src/s3fs.cpp
 index 45a2052..5407a06 100644
 --- a/src/s3fs.cpp
@@ -248,29 +332,7 @@ index 508af3f..3201ce5 100644
      if(ReadAwsCredentialFile(aws_credentials)){
          return true;
      }else if(aws_profile != DEFAULT_AWS_PROFILE_NAME){
-HEREDOC
-
-git apply p;
-./autogen.sh;
-./configure;
-make;
-make install;
-cd ..;
-rm -rf s3fs-fuse;
-
-for ver in 4.6.1 4.5.3 4.4.3 4.3.3 4.2.3 4.1.3; do
-	wget "https://cdn.posit.co/r/ubuntu-2604/pkgs/r-${ver}_1_amd64.deb"
-	chmod 644 ./r-${ver}_1_amd64.deb;
-	apt install -y ./r-${ver}_1_amd64.deb;
-	rm -f ./r-${ver}_1_amd64.deb;
-	/opt/R/$ver/bin/Rscript -e 'Sys.setenv(MAKEFLAGS = sprintf("-j%d", parallel::detectCores() - 1L)); options(repos = c(CRAN = "https://packagemanager.posit.co/cran/__linux__/resolute/latest")); install.packages("pak"); cmds <- pak::pkg_sysreqs("devtools")$install_scripts; ccmds <- gsub("r-(cran|bioc)-.*", "", cmds); system(ccmds); pak::pkg_install(c("devtools", "remotes", "jsonlite", "BiocManager"))';
-done;
-
-mkdir /t;
-cd /t;
-
-go mod init repo-http;
-cat <<HEREDOC > main.go
+@@@repohttp
 package main
 
 import (
@@ -310,11 +372,7 @@ func run() error {
 
 	return http.Serve(l, http.FileServer(http.Dir("/repo")))
 }
-HEREDOC
-
-go build -o /usr/local/bin/repo-http;
-
-cat <<HEREDOC > go.mod
+@@@stategomod
 module state
 
 go 1.25.0
@@ -325,18 +383,14 @@ require (
 )
 
 require github.com/klauspost/compress v1.20.3 // indirect
-HEREDOC
-
-cat <<HEREDOC > go.sum
+@@@stategosum
 github.com/klauspost/compress v1.20.3 h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTfY5j4=
 github.com/klauspost/compress v1.20.3/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/klauspost/pgzip v1.3.0 h1:8t+KjjzD/0n/8vNlJGGZmTeK4njuwffOQvJm8tOSc8o=
 github.com/klauspost/pgzip v1.3.0/go.mod h1:Xx7tAv5DH8ObLHUDQKXoE/nd8i/FYdNDTVMvi3SLTKI=
 vimagination.zapto.org/byteio v1.3.2 h1:nzybNVxEon1f/ycZAhghao0q5quwCCO9s190nTxUoaU=
 vimagination.zapto.org/byteio v1.3.2/go.mod h1:PvkDI/R/f6NXQWabWbOzaRxxeK7hdOTKGcgS8hBIiWw=
-HEREDOC
-
-cat <<'HEREDOC' > main.go
+@@@state
 package main
 
 import (
@@ -675,11 +729,7 @@ func (p *progress) patchBase(base, output string, patch *byteio.StickyLittleEndi
 
 	return patch.Err
 }
-HEREDOC
-
-go build -o /usr/local/bin/state-patch;
-
-cat <<HEREDOC > go.mod
+@@@controllergomod
 module controller
 
 go 1.26.0
@@ -692,9 +742,7 @@ require (
 	pault.ag/go/debian v0.21.3 // indirect
 	pault.ag/go/topsort v0.1.1 // indirect
 )
-HEREDOC
-
-cat <<HEREDOC > go.sum
+@@@controllergosum
 github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
 github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
 github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQA=
@@ -707,9 +755,7 @@ pault.ag/go/debian v0.21.3 h1:UeUSjK8WuhDqpgigEs7wLwFjt1tXuWdrfI9y+zigJF0=
 pault.ag/go/debian v0.21.3/go.mod h1:Yz4ZaBXxm+pPnt4etjDAUqB9fMG66TK1SroPCFIyjsU=
 pault.ag/go/topsort v0.1.1 h1:L0QnhUly6LmTv0e3DEzbN2q6/FGgAcQvaEw65S53Bg4=
 pault.ag/go/topsort v0.1.1/go.mod h1:r1kc/L0/FZ3HhjezBIPaNVhkqv8L0UJ9bxRuHRVZ0q4=
-HEREDOC
-
-cat <<'HEREDOC' > main.go
+@@@controller
 package main
 
 import (
@@ -774,48 +820,5 @@ func run() error {
 
 	return nil
 }
-HEREDOC
-
-go build -o /tmp/controller;
-go clean -cache -modcache;
-
-for root in "${ROOTS[@]}"; do
-	cp "/tmp/controller" "$root/usr/local/bin/controller";
-	mv "$root/etc/"passwd{,.orig};
-	mv "$root/etc/"group{,.orig};
-	ln -s "/etc/passwd.orig" "$root/etc/passwd";
-	ln -s "/etc/group.orig" "$root/etc/group";
-	mkdir -p "$root/"{build,test-repo};
-	echo -e "APT::Solver \"3.0\";\nAPT::Solver::Strict-Pinning \"false\";" > "$root/etc/apt/apt.conf.d/50config";
-	chmod 755 "$root/etc/apt/apt.conf.d/50config";
-done;
-
-for i in /containers/*; do
-	declare size=0;
-	declare count=0;
-
-	echo "rm -f /.singularity.d/env/99-etc.sh" >> "$i/.singularity.d/env/99-etc.sh";
-
-	while read t s; do
-		((++count));
-
-		case "$t" in
-		'f') ((size+=$s));;
-		esac;
-	done < <(find "$i" -mindepth 1 -printf '%y %s\n');
-
-	(
-		printf '%b' "$(printf '\\%03o' $((size & 0xff)) $(((size >> 8) & 0xff)) $(((size >> 16) & 0xff)) $(((size >> 24) & 0xff)) $(((size >> 32) & 0xff)) $(((size >> 40) & 0xff)) $(((size >> 48) & 0xff)) $(((size >> 56) & 0xff)))"
-                printf '%b' "$(printf '\\%03o' $((count & 0xff)) $(((count >> 8) & 0xff)) $(((count >> 16) & 0xff)) $(((count >> 24) & 0xff)))"
-	) > "$i.patch";
-done;
-
-cd - &> /dev/null;
-rm -rf /t;
-chmod -R a+rX /containers/*/var/cache /containers/*/var/lib/apt /containers/*/var/lib/dpkg /containers/*/var/log;
-chmod a+rX /containers/*/root /containers/*/home/* /containers/*/etc/ssl/private 2>/dev/null || true;
-chmod a+r /containers/*/etc/shadow* /containers/*/etc/gshadow* /containers/*/etc/.pwd.lock /containers/*/etc/security/opasswd 2>/dev/null || true;
-rm -rf /var/lib/apt/lists/* /containers/*/var/lib/apt/lists/* /containers/*/var/cache/apt/archives/*;
-rm -rf /var/lib/apt/lists/* /containers/*/var/lib/apt/lists/* /containers/*/var/cache/apt/archives/* /containers/*/var/cache/apt/*.bin;
-
+@@@
 # vim: set filetype=bash :

@@ -12,6 +12,13 @@ if [ -f /repo ]; then
 	BASE=/test-repo/pool/main/binary-amd64/;
 fi;
 
+section() {
+	declare id="$1";
+	declare sep="${2:-###}";
+
+	sed -n -e "/^$sep$id$/,/^$sep/{//!p}" "$0";
+}
+
 aptConf() {
 	cat <<HEREDOC
 Dir {
@@ -463,5 +470,7 @@ installDebs() {
 		buildIndex "/test-repo";
 	fi;
 }
+
+export -f section;
 
 # vim: set filetype=bash :
